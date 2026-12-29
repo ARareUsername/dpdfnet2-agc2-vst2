@@ -204,11 +204,21 @@ impl VoiceProcessor {
             _ => {
                 let ch0 = inputs[0];
                 let ch1 = inputs[1];
-                for i in 0..frames {
-                    let s0 = ch0.get(i).copied().unwrap_or(0.0);
-                    let s1 = ch1.get(i).copied().unwrap_or(0.0);
-                    let s = 0.5 * (s0 + s1);
-                    self.in_fifo.push_back(if s.is_finite() { s } else { 0.0 });
+                // Equalizer APO pads mono capture devices with an all-zero second channel;
+                // avoid halving the mono mic level in that case.
+                let ch1_silent = ch1.iter().take(frames).all(|&s| s == 0.0);
+                if ch1_silent {
+                    for i in 0..frames {
+                        let s = ch0.get(i).copied().unwrap_or(0.0);
+                        self.in_fifo.push_back(if s.is_finite() { s } else { 0.0 });
+                    }
+                } else {
+                    for i in 0..frames {
+                        let s0 = ch0.get(i).copied().unwrap_or(0.0);
+                        let s1 = ch1.get(i).copied().unwrap_or(0.0);
+                        let s = 0.5 * (s0 + s1);
+                        self.in_fifo.push_back(if s.is_finite() { s } else { 0.0 });
+                    }
                 }
             }
         }
