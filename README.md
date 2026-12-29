@@ -24,8 +24,10 @@ Output DLL: `target\release\dpdfnet2_agc2.dll`
 | 4 | Max Noise | -50.0 dBFS | -70 to -30 dBFS |
 | 5 | Output Gain | 0.0 dB | -12 to +12 dB |
 
-## Attributions
+## License & Attributions
 
-- **DPDFNet2 model & weights:** Ceva (`ceva-ip/DPDFNet`), Apache-2.0 (`crates/dc-denoise/model/LICENSE`).
-- **Pure-Rust DPDFNet2 runtime (`dc-denoise`):** `LoreanXavier/gravecord`.
-- **WebRTC AGC2 (`sonora`):** pure-Rust port of WebRTC audio processing, BSD-3-Clause.
+This project is licensed under **GPL-3.0-only** ([LICENSE](LICENSE)).
+
+- **Pure-Rust DPDFNet2 runtime (`crates/dc-denoise`):** [`LoreanXavier/gravecord`](https://github.com/LoreanXavier/gravecord) (GPL-3.0).
+- **DPDFNet2 model & weights:** Ceva ([`ceva-ip/DPDFNet`](https://github.com/ceva-ip/DPDFNet)), Apache-2.0 (`crates/dc-denoise/model/LICENSE`).
+- **WebRTC AGC2 (`sonora`):** [`dignifiedquire/sonora`](https://github.com/dignifiedquire/sonora), BSD-3-Clause.
