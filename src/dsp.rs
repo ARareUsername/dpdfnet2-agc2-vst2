@@ -119,10 +119,24 @@ fn build_agc(headroom_db: f32, max_gain_db: f32, max_output_noise_level_dbfs: f3
         .build()
 }
 
+#[inline]
+fn soft_clip(v: f32) -> f32 {
+    if !v.is_finite() {
+        return 0.0;
+    }
+    let abs = v.abs();
+    if abs <= 0.90 {
+        v
+    } else {
+        v.signum() * (0.90 + 0.08 * ((abs - 0.90) / 0.08).tanh())
+    }
+}
+
 pub struct VoiceProcessor {
     denoiser: Denoiser,
     agc: AudioProcessing,
     last_agc_cfg: (u32, u32, u32),
+    stereo_detected: bool,
     in_fifo: VecDeque<f32>,
     out_fifo: VecDeque<f32>,
 }
@@ -145,6 +159,7 @@ impl VoiceProcessor {
             denoiser: Denoiser::new(),
             agc: build_agc(headroom, max_gain, max_noise),
             last_agc_cfg: (headroom.to_bits(), max_gain.to_bits(), max_noise.to_bits()),
+            stereo_detected: false,
             in_fifo: VecDeque::with_capacity(BLOCK * 4),
             out_fifo,
         }
@@ -152,13 +167,38 @@ impl VoiceProcessor {
 
     pub fn reset(&mut self) {
         self.denoiser.reset();
+        self.stereo_detected = false;
         self.in_fifo.clear();
         self.out_fifo.clear();
         self.out_fifo.resize(BLOCK, 0.0);
     }
 
-    pub fn process_block(&mut self, inputs: &[&[f32]], outputs: &mut [&mut [f32]], params: &Params) {
-        let frames = outputs.first().map(|c| c.len()).unwrap_or(0);
+    /// Enqueues mono-downmixed input samples before creating any `&mut` output slices
+    /// (prevents aliasing UB when a VST2 host calls `processReplacing` in place).
+    pub fn enqueue_inputs(&mut self, ch0: &[f32], ch1: Option<&[f32]>) {
+        let frames = ch0.len();
+        if let Some(c1) = ch1 {
+            if !self.stereo_detected && c1.iter().take(frames).any(|&s| s.is_finite() && s.abs() > 1e-4) {
+                self.stereo_detected = true;
+            }
+            if self.stereo_detected {
+                for i in 0..frames {
+                    let s0 = ch0.get(i).copied().unwrap_or(0.0);
+                    let s1 = c1.get(i).copied().unwrap_or(0.0);
+                    let s = 0.5 * (s0 + s1);
+                    self.in_fifo.push_back(if s.is_finite() { s } else { 0.0 });
+                }
+                return;
+            }
+        }
+        for &s in ch0 {
+            self.in_fifo.push_back(if s.is_finite() { s } else { 0.0 });
+        }
+    }
+
+    /// Processes all complete 480-sample blocks and writes output samples.
+    pub fn process_and_write(&mut self, out0: &mut [f32], out1: Option<&mut [f32]>, params: &Params) {
+        let frames = out0.len();
         if frames == 0 {
             return;
         }
@@ -185,42 +225,6 @@ impl VoiceProcessor {
             };
             self.agc.apply_config(config);
             self.last_agc_cfg = cfg_key;
-        }
-
-        // Downmix host input to mono and enqueue.
-        match inputs.len() {
-            0 => {
-                for _ in 0..frames {
-                    self.in_fifo.push_back(0.0);
-                }
-            }
-            1 => {
-                let ch0 = inputs[0];
-                for i in 0..frames {
-                    let s = ch0.get(i).copied().unwrap_or(0.0);
-                    self.in_fifo.push_back(if s.is_finite() { s } else { 0.0 });
-                }
-            }
-            _ => {
-                let ch0 = inputs[0];
-                let ch1 = inputs[1];
-                // Equalizer APO pads mono capture devices with an all-zero second channel;
-                // avoid halving the mono mic level in that case.
-                let ch1_silent = ch1.iter().take(frames).all(|&s| s == 0.0);
-                if ch1_silent {
-                    for i in 0..frames {
-                        let s = ch0.get(i).copied().unwrap_or(0.0);
-                        self.in_fifo.push_back(if s.is_finite() { s } else { 0.0 });
-                    }
-                } else {
-                    for i in 0..frames {
-                        let s0 = ch0.get(i).copied().unwrap_or(0.0);
-                        let s1 = ch1.get(i).copied().unwrap_or(0.0);
-                        let s = 0.5 * (s0 + s1);
-                        self.in_fifo.push_back(if s.is_finite() { s } else { 0.0 });
-                    }
-                }
-            }
         }
 
         let denoise_on = params.denoise_on();
@@ -250,24 +254,38 @@ impl VoiceProcessor {
             }
 
             for sample in &block {
-                let v = *sample * out_gain_lin;
-                let clean = if v.is_finite() {
-                    v.clamp(-1.0, 1.0)
-                } else {
-                    0.0
-                };
-                self.out_fifo.push_back(clean);
+                self.out_fifo.push_back(soft_clip(*sample * out_gain_lin));
             }
         }
 
-        for i in 0..frames {
-            let s = self.out_fifo.pop_front().unwrap_or(0.0);
-            for ch in outputs.iter_mut() {
-                if let Some(dst) = ch.get_mut(i) {
+        if let Some(o1) = out1 {
+            for i in 0..frames {
+                let s = self.out_fifo.pop_front().unwrap_or(0.0);
+                out0[i] = s;
+                if let Some(dst) = o1.get_mut(i) {
                     *dst = s;
                 }
             }
+        } else {
+            for dst in out0.iter_mut() {
+                *dst = self.out_fifo.pop_front().unwrap_or(0.0);
+            }
         }
+    }
+
+    pub fn process_block(&mut self, inputs: &[&[f32]], outputs: &mut [&mut [f32]], params: &Params) {
+        if let Some(ch0) = inputs.first() {
+            self.enqueue_inputs(ch0, inputs.get(1).copied());
+        } else if let Some(out0) = outputs.first() {
+            for _ in 0..out0.len() {
+                self.in_fifo.push_back(0.0);
+            }
+        }
+        let (first, rest) = match outputs.split_first_mut() {
+            Some(parts) => parts,
+            None => return,
+        };
+        self.process_and_write(first, rest.first_mut().map(|s| &mut **s), params);
     }
 }
 

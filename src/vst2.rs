@@ -180,15 +180,19 @@ extern "C" fn process_replacing(
         return;
     }
 
-    let in0 = unsafe { std::slice::from_raw_parts(in0_ptr, n) };
-    let in1 = unsafe { std::slice::from_raw_parts(in1_ptr, n) };
+    // Phase 1: read inputs completely and drop shared slices before taking `&mut` outputs.
+    // This eliminates Rust aliasing UB when hosts call `processReplacing` in place (in == out).
+    {
+        let in0 = unsafe { std::slice::from_raw_parts(in0_ptr, n) };
+        let in1 = unsafe { std::slice::from_raw_parts(in1_ptr, n) };
+        inst.processor.enqueue_inputs(in0, Some(in1));
+    }
+
+    // Phase 2: process complete blocks and write outputs.
     let out0 = unsafe { std::slice::from_raw_parts_mut(out0_ptr, n) };
     let out1 = unsafe { std::slice::from_raw_parts_mut(out1_ptr, n) };
-
-    let in_arr: [&[f32]; 2] = [in0, in1];
-    let mut out_arr: [&mut [f32]; 2] = [out0, out1];
     inst.processor
-        .process_block(&in_arr, &mut out_arr, &inst.params);
+        .process_and_write(out0, Some(out1), &inst.params);
 }
 
 extern "C" fn dispatcher(
@@ -400,6 +404,14 @@ mod tests {
                 atten_db > 15.0,
                 "expected >15 dB noise attenuation via VST2 C-ABI, got {atten_db:.1} dB"
             );
+
+            // Also test true in-place aliasing (inputs == outputs), as Equalizer APO does.
+            let mut buf0 = [0.2f32; BLOCK];
+            let mut buf1 = [0.0f32; BLOCK];
+            let in_ptrs: [*const f32; 2] = [buf0.as_ptr(), buf1.as_ptr()];
+            let out_ptrs: [*mut f32; 2] = [buf0.as_mut_ptr(), buf1.as_mut_ptr()];
+            ((*effect).process_replacing)(effect, in_ptrs.as_ptr(), out_ptrs.as_ptr(), BLOCK as i32);
+            assert!(buf0.iter().all(|s| s.is_finite() && s.abs() <= 0.99));
 
             assert_eq!(((*effect).dispatcher)(effect, EFF_CLOSE, 0, 0, ptr::null_mut(), 0.0), 0);
         }
