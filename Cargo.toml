@@ -9,7 +9,7 @@ crate-type = ["cdylib", "rlib"]
 
 [dependencies]
 dc-denoise = { path = "crates/dc-denoise" }
-sonora = { version = "=0.2.0", default-features = false }
+sonora = { version = "0.3.0", default-features = false }
 
 [profile.release]
 opt-level = 3
