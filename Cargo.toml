@@ -1,0 +1,18 @@
+[package]
+name = "dpdfnet2_agc2"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+dc-denoise = { path = "crates/dc-denoise" }
+sonora = { version = "=0.2.0", default-features = false }
+vst = "0.4"
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1
